@@ -23,6 +23,10 @@ public enum WorkspaceRestore {
         /// terminal to come back to, and resuming it in iTerm would fork
         /// the conversation away from the app showing it.
         case appHosted
+        /// Last ran headless (`claude -p`, `codex exec`; see HeadlessRun).
+        /// Recorded by builds that didn't know; there was no tab to bring
+        /// back.
+        case headless
 
         public var phrase: String {
             switch self {
@@ -33,6 +37,7 @@ public enum WorkspaceRestore {
             case .missingConversation: return "conversation not found"
             case .invalidSessionId: return "no session id"
             case .appHosted: return "runs inside an app"
+            case .headless: return "ran without a terminal"
             }
         }
     }
@@ -71,6 +76,10 @@ public enum WorkspaceRestore {
         /// session can be captured while its host is still unknown. The
         /// default uses the evidence an entry carries itself (its folder).
         public var appHosted: (WorkspaceEntry) -> Bool
+        /// The entry's latest evidence says it ran headless. The latest,
+        /// not any: a conversation continued in a terminal afterwards is an
+        /// ordinary session again.
+        public var headless: (WorkspaceEntry) -> Bool
         /// The session this one continued in, if any (see
         /// `ClaudeTranscript.continuedIn`).
         public var successor: (WorkspaceEntry) -> String?
@@ -83,9 +92,11 @@ public enum WorkspaceRestore {
             appHosted: @escaping (WorkspaceEntry) -> Bool = {
                 ClaudeDesktop.isAppHosted($0, liveHost: nil, transcriptEntrypoint: nil)
             },
+            headless: @escaping (WorkspaceEntry) -> Bool = { _ in false },
             successor: @escaping (WorkspaceEntry) -> String? = { _ in nil }
         ) {
             self.appHosted = appHosted
+            self.headless = headless
             self.successor = successor
             self.refusedPermissionModes = refusedPermissionModes
             self.live = live
@@ -152,6 +163,8 @@ public enum WorkspaceRestore {
                 reason = .alreadyOpen
             } else if facts.inFlight.contains(entry.key) {
                 reason = .alreadyRestoring
+            } else if facts.headless(entry) {
+                reason = .headless
             } else if !facts.directoryExists(entry.cwd) {
                 reason = .missingDirectory
             } else if facts.conversationExists(entry) == false {

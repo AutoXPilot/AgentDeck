@@ -123,6 +123,12 @@ Discovery, liveness, state
   their rollout open (`daemonLive`, from `ProcessTree.codexDaemonOpenThreads`);
   the daemon's own pid proves nothing (`Liveness.ProcessProbe.system`).
 - `SessionPipeline.swift` — the whole snapshots→rows derivation.
+- `HeadlessRun.swift` — headless runs (`claude -p`, SDK programs,
+  `codex exec`) get no row: Claude's `entrypoint` (registry, hook
+  environment, transcript) and Codex's `codex_exec` originator (read at
+  start and for each new thread; argv `-p` deliberately not used, see
+  DECISIONS). Background job kinds are exempt. The registry's
+  `liveView` sets them aside before the dedupe; they still count as running.
 - `SessionFilter.swift` — the popover's text and provider filters, the
   per-provider header counts, the hidden-provider dot and the stored form of
   the hidden set. List only; badge and notifications never see it.
@@ -305,7 +311,8 @@ was checked, is [docs/platform-facts.md](docs/platform-facts.md).
   `get_usage` control request) would give per-model rows; not used.
 - agy permission prompts are inferred for `run_command` only
   (`AgyPrompt.swift`), not yet seen end to end; other tools' prompts aren't
-  detected; agy print mode isn't filtered.
+  detected; agy print mode isn't filtered (Claude's `-p` and `codex exec`
+  are, `HeadlessRun.swift`).
 - Live checks still owed (reboot banner, Locate…, the Claude Desktop row,
   agy permission prompts and print mode): the table at the end of
   [docs/platform-facts.md](docs/platform-facts.md).

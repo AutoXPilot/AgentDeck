@@ -49,6 +49,16 @@
 
 ### Fixed
 
+- **Headless runs no longer show as sessions.** An agent that runs
+  `claude -p` as a command (agy does, for a review) made a row that
+  couldn't be clicked, often titled "Chat", and the run was saved for
+  restore. Only interactive sessions get rows now: a Claude run started with
+  `-p` or from the Agent SDK (by its entrypoint), and a `codex exec` thread, get no row, count
+  and notification, aren't saved, and are skipped by a restore if an older
+  build saved them. They still count as running, so a restore never starts
+  a conversation one of them is busy with. A `claude -p --resume` of an
+  open session also no longer takes over its row or removes it when it ends.
+
 - **A partial iTerm pane listing no longer drops the panes it missed.** One
   listing came back with 14 of 31 panes and said nothing, and AgentDeck
   took it as the whole truth: clicks to the missing tabs failed and agy

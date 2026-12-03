@@ -63,6 +63,16 @@ public enum HookProcessor {
         let sessionId = e.sessionId
         let action = EventMapping.action(for: e, provider: provider)
         let key = SessionKey.make(provider, sessionId)
+        if action == .ignore { return .ignore }
+
+        // A headless Claude run (`claude -p`, an SDK program; see
+        // HeadlessRun) writes nothing and removes nothing. Its session id
+        // can be an open interactive session's (`claude -p --resume <id>`),
+        // whose pane and pid it would overwrite and whose snapshot its
+        // SessionEnd would delete.
+        if provider == .claude, HeadlessRun.isHeadless(claudeEnvironment: environment) {
+            return .ignore
+        }
 
         // Serialize the whole load-merge-write/remove for this key so a `Stop`
         // and a racing `SessionEnd` for the same session can't resurrect a

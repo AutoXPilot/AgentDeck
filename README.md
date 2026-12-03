@@ -249,6 +249,14 @@ Codex's shared app-server daemon (0.166+) are clicked through to their
 pane by the thread name in the pane title, because their hooks carry the
 daemon's pane, not theirs.
 
+Headless runs aren't sessions and get no row: `claude -p` and Agent SDK
+programs (Claude's `entrypoint` starts with `sdk-`) and `codex exec`
+threads. A `claude -p` started from inside a Claude Desktop or VS Code
+session keeps that app's entrypoint and still shows. Agents start these
+as commands, and they have no pane to go to. They aren't saved for
+restore, but they count as running, so a restore never starts a second
+copy of a conversation one of them is busy with.
+
 Sessions are removed when their agent exits (SessionEnd, or the sweep for
 crashed/closed terminals) — except on `/clear` and resume, where the process
 keeps running. Sessions that need you (waiting, error, or done and not yet

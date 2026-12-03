@@ -180,6 +180,10 @@ public enum ClaudeTranscript {
 /// long restore history costs a stat per session.
 public struct ClaudeContinuations: Sendable, Equatable {
     public private(set) var successors: [String: String] = [:]
+    /// Sessions whose latest assistant turn ran headless (`claude -p`; see
+    /// HeadlessRun), read from the same transcript tail. A conversation
+    /// continued in a terminal afterwards drops out on its next turn.
+    public private(set) var headless: Set<String> = []
     private var fingerprints: [String: String] = [:]
 
     public init() {}
@@ -209,10 +213,17 @@ public struct ClaudeContinuations: Sendable, Equatable {
         else {
             fingerprints[id] = nil
             successors[id] = nil
+            headless.remove(id)
             return
         }
         guard fingerprints[id] != fingerprint else { return }
         fingerprints[id] = fingerprint
         successors[id] = ClaudeTranscript.continuedIn(at: url)
+        let reading = ClaudeTranscript.latest(at: url, tailBytes: 64 * 1024)
+        if HeadlessRun.isHeadless(entrypoint: reading?.entrypoint, sessionKind: reading?.sessionKind) {
+            headless.insert(id)
+        } else {
+            headless.remove(id)
+        }
     }
 }

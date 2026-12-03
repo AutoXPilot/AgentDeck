@@ -118,6 +118,8 @@ public enum SessionPipeline {
         snapshots: [SessionSnapshot],
         registry: [Int32: ClaudeSessionRegistry.Entry],
         liveSessions: [String: ClaudeSessionRegistry.Entry] = [:],
+        headlessClaude: Set<String> = [],
+        codexOriginators: [String: String] = [:],
         inferredWaiting: [String: Date] = [:],
         discovered extra: [SessionSnapshot] = [],
         acks: [String: Date],
@@ -142,7 +144,22 @@ public enum SessionPipeline {
                   entry.sessionId == snapshot.sessionId else { return false }
             return entry.isSpare
         }
-        let normalized: [SessionSnapshot] = snapshots.filter { !isSpare($0) }.map { snapshot in
+        // A headless run (`claude -p`, `codex exec`; see HeadlessRun) has
+        // no pane and nobody to answer it. `liveSessions` already leaves
+        // out Claude's, so discovery adds none; this drops the snapshots
+        // their hooks wrote, including ones written before the helper
+        // learned to skip them. A session with a live interactive entry is
+        // never in `headlessClaude`. An unknown originator keeps the row.
+        func isHeadless(_ snapshot: SessionSnapshot) -> Bool {
+            switch snapshot.provider {
+            case .claude: return headlessClaude.contains(snapshot.sessionId)
+            case .codex: return HeadlessRun.isHeadless(codexOriginator: codexOriginators[snapshot.sessionId])
+            case .antigravity: return false
+            }
+        }
+        let normalized: [SessionSnapshot] = snapshots.filter {
+            !isSpare($0) && !isHeadless($0)
+        }.map { snapshot in
             // A snapshot whose ancestor walk
             // failed has no pid at all, and one resumed into a new process
             // has a stale one; either way a pid-only lookup missed the

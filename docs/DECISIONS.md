@@ -67,6 +67,39 @@ turn finished or failed. Inferring those would show false completions.
 and when it last changed, not that it is running. Rows come only from a
 hook, a live registry entry, or a held lock.
 
+**Only interactive sessions get rows.** (Unreleased)
+Agents start headless runs as commands (agy runs `claude -p`), and scripts
+do too. Each fires hooks and writes a registry entry like a session, with
+the starting agent's pane in its environment, so it showed as a row that
+couldn't be clicked and was saved for restore. Headless is decided by:
+- Claude's `entrypoint` (`sdk-cli`, `sdk-ts`, `sdk-py`). It comes from the
+  registry entry for rows and from the hook's inherited
+  `CLAUDE_CODE_ENTRYPOINT`. The registry's `kind` says `interactive` for a
+  `-p` run too, so it can't decide.
+- A Codex thread's `codex_exec` originator, merged into what was read
+  before (an originator never changes, and a failed read returns
+  nothing). It is read when the app starts and whenever a Codex thread
+  appears that hasn't been looked up.
+
+Background jobs (`bg`, `daemon`, `daemon-worker`) are never headless by
+entrypoint, since theirs was never observed and they have their own rules.
+
+Rejected:
+- The Claude process's own `-p`/`--print`. It can't be inherited, and it
+  would catch a `-p` started from a Desktop or VS Code session, which keeps
+  that entrypoint. But nobody has checked whether those apps start their
+  own sessions with `--print`, and if they do, every hook of a real Desktop
+  session would be dropped. Left as a known gap.
+- The parent being another agent, which would hide an interactive
+  `claude` started from an agent's shell and miss runs from cron.
+- No matching tty: a `-p` run has its own.
+
+Headless entries are set aside before the per-session dedupe, so a
+`claude -p --resume <id>` beside an open session can't take its pid and
+pane. They still count as running. A remembered entry is judged by its
+transcript's latest turn, not by any headless turn, so a conversation
+continued in a terminal is restorable again.
+
 **Liveness by identity, with one exception.** (0.5.0, 0.6.0)
 A snapshot whose pid is alive, started before the snapshot's last update,
 and looks like the agent is kept however long it is quiet (a Codex

@@ -159,6 +159,9 @@ final class SessionsModel: ObservableObject {
     /// Live sessions by session id — the discovery source that makes rows
     /// appear for sessions the hooks never saw.
     private(set) var claudeLiveSessions: [String: ClaudeSessionRegistry.Entry] = [:]
+    /// Session ids only a headless run (`claude -p`) has live: running, but
+    /// given no row (see `HeadlessRun`).
+    private var claudeHeadlessOnly: Set<String> = []
     /// agy's presence locks and their holders, from this reload.
     private var agyPresence = AgyPresence.unknown
     /// agy row key → the lock holder the pipeline gave it.
@@ -401,9 +404,16 @@ final class SessionsModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, gen == self.codexThreadGeneration else { return }
                 self.codexThreads = threads
-                self.codexOriginators = originators
+                // merged, not replaced: a thread's originator never changes,
+                // and a failed read returns nothing, which must not bring
+                // hidden `codex exec` rows back
+                let merged = self.codexOriginators.merging(originators) { _, new in new }
+                let originatorsChanged = merged != self.codexOriginators
+                self.codexOriginators = merged
                 self.codexThreadsLoadedAt = readAt
-                self.onChange?()
+                // the pipeline hides `codex exec` threads by originator, so
+                // a new answer has to reach the rows and counts
+                if originatorsChanged { self.reload() } else { self.onChange?() }
             }
         }
     }
@@ -511,7 +521,9 @@ final class SessionsModel: ObservableObject {
         // the pane id and hook state, leaving a row that can't be clicked
         // to its terminal. Loading this first lets the sweep skip them.
         claudeRegistry = ClaudeSessionRegistry.load()
-        claudeLiveSessions = ClaudeSessionRegistry.liveSessions()
+        let liveView = ClaudeSessionRegistry.liveView()
+        claudeLiveSessions = liveView.interactive
+        claudeHeadlessOnly = liveView.headlessOnly
         // A held presence lock is agy's own evidence that the conversation
         // runs. Once released, the row loses this protection and its
         // snapshot follows the normal pid / idle rules.
@@ -533,7 +545,7 @@ final class SessionsModel: ObservableObject {
         } else {
             codexDaemonLive = []
         }
-        let confirmedLive = Set(claudeLiveSessions.keys.map { SessionKey.make(.claude, $0) })
+        let confirmedLive = Set(liveView.runningIds.map { SessionKey.make(.claude, $0) })
             .union(presenceLiveKeys)
             .union(codexDaemonLive)
         let liveByPid = Dictionary(claudeLiveSessions.values.map { ($0.pid, $0) },
@@ -589,6 +601,8 @@ final class SessionsModel: ObservableObject {
             snapshots: all,
             registry: claudeRegistry,
             liveSessions: claudeLiveSessions,
+            headlessClaude: claudeHeadlessOnly,
+            codexOriginators: codexOriginators,
             // prompts no hook reports: Codex MCP elicitations, agy permission
             inferredWaiting: codexStalls.merging(agyPrompts) { codex, _ in codex },
             discovered: AntigravityState.discoveredSnapshots(
@@ -676,6 +690,18 @@ final class SessionsModel: ObservableObject {
             $0.provider == .claude && !claudeModelsAttempted.contains($0.sessionId)
         }
         if popoverVisible || unknown { loadClaudeModelsAsync() }
+        // A Codex thread whose originator hasn't been read could be a
+        // `codex exec` run, which the pipeline hides only once it knows.
+        // Keyed on attempted, as above: a thread the database doesn't
+        // list would otherwise re-trigger on every reload.
+        let unseenCodex = all.filter {
+            $0.provider == .codex && codexOriginators[$0.sessionId] == nil
+                && !codexOriginatorsAttempted.contains($0.sessionId)
+        }
+        if !readOnly, !unseenCodex.isEmpty {
+            codexOriginatorsAttempted.formUnion(unseenCodex.map(\.sessionId))
+            loadCodexThreadsAsync()
+        }
         onChange?()
     }
 
@@ -1401,6 +1427,8 @@ final class SessionsModel: ObservableObject {
     private var stableIsNewerCache: (hash: String, newer: Bool)?
     private var titleFetchGeneration = 0
     private var codexThreadGeneration = 0
+    /// Codex thread ids an originator read was started for.
+    private var codexOriginatorsAttempted: Set<String> = []
     /// When the Codex thread cache was read — see `ModelSource.codex`.
     private var codexThreadsLoadedAt: Date?
     private var claudeModelGeneration = 0
@@ -1837,7 +1865,7 @@ extension SessionsModel {
     /// Sessions running by the agents' own evidence (see
     /// `RunningEvidence`), from the registry view this reload read.
     var runningEvidence: RunningEvidence {
-        RunningEvidence(claudeRegistryLive: Set(claudeLiveSessions.keys),
+        RunningEvidence(claudeRegistryLive: Set(claudeLiveSessions.keys).union(claudeHeadlessOnly),
                         presenceLive: presenceLiveKeys, daemonLive: codexDaemonLive,
                         agy: agyPresence)
     }
@@ -1891,9 +1919,10 @@ extension SessionsModel {
     func refreshWorkspaces() {
         let live = runningKeys(sessions)
         let hosted = appHostedCheck(readingTranscripts: false)
+        let headless = headlessCheck(readingTranscripts: false)
         let successors = claudeContinuations.successors
         let appHosted: (WorkspaceEntry) -> Bool = { entry in
-            hosted(entry) || WorkspaceRestore.continuesInRunningSession(
+            hosted(entry) || headless(entry) || WorkspaceRestore.continuesInRunningSession(
                 entry, live: live, successor: { successors[$0.sessionId] })
         }
         var offers: [RestoreOffer] = []
@@ -1943,6 +1972,7 @@ extension SessionsModel {
                 guard let self else { return }
                 self.isLoadingContinuations = false
                 let changed = result.successors != self.claudeContinuations.successors
+                    || result.headless != self.claudeContinuations.headless
                 self.claudeContinuations = result
                 if changed { self.refreshWorkspaces() }
                 if let queued = self.queuedContinuationEntries {
@@ -1986,6 +2016,28 @@ extension SessionsModel {
             // a short tail: any recent assistant turn carries the entrypoint
             let read = ClaudeTranscript.latest(at: url, tailBytes: 64 * 1024)?.entrypoint
             return ClaudeDesktop.isAppHosted(entry, liveHost: nil, transcriptEntrypoint: read)
+        }
+    }
+
+    /// Whether a remembered session last ran headless (see `HeadlessRun`),
+    /// from the transcripts already read for continuations and the Codex
+    /// originators. `readingTranscripts` reads a Claude transcript nothing
+    /// has read yet, at restore time only, as `appHostedCheck` does.
+    func headlessCheck(readingTranscripts: Bool) -> (WorkspaceEntry) -> Bool {
+        let claudeHeadless = claudeContinuations.headless
+        let originators = codexOriginators
+        let read = claudeContinuations.headless.union(claudeContinuations.successors.keys)
+        return { entry in
+            if HeadlessRun.isHeadless(entry, claudeHeadless: claudeHeadless,
+                                      codexOriginators: originators) {
+                return true
+            }
+            guard readingTranscripts, entry.provider == .claude, !read.contains(entry.sessionId),
+                  let url = ClaudeTranscript.url(sessionId: entry.sessionId, projectPath: entry.cwd)
+            else { return false }
+            let reading = ClaudeTranscript.latest(at: url, tailBytes: 64 * 1024)
+            return HeadlessRun.isHeadless(entrypoint: reading?.entrypoint,
+                                          sessionKind: reading?.sessionKind)
         }
     }
 
@@ -2123,6 +2175,7 @@ extension SessionsModel {
             },
             refusedPermissionModes: claudePolicy.refusedPermissionModes,
             appHosted: appHostedCheck(readingTranscripts: true),
+            headless: headlessCheck(readingTranscripts: true),
             successor: { entry in
                 ClaudeTranscript.url(sessionId: entry.sessionId, projectPath: entry.cwd)
                     .flatMap { ClaudeTranscript.continuedIn(at: $0) }

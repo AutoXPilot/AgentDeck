@@ -43,14 +43,25 @@ public enum ClaudeSessionRegistry {
         /// `observedAt` when a build omits `statusUpdatedAt` (some Claude
         /// versions), so reconciliation never silently no-ops.
         public var fileModifiedAt: Date?
+        /// What launched the process: `cli`, `sdk-cli` (`claude -p`),
+        /// `claude-desktop`, … A `-p` run is written with
+        /// `kind: "interactive"` too, so `kind` can't tell them apart.
+        public var entrypoint: String?
+
+        /// A run with no terminal (see `HeadlessRun`).
+        public var isHeadless: Bool {
+            HeadlessRun.isHeadless(entrypoint: entrypoint, sessionKind: kind)
+        }
 
         public init(
             pid: Int32, sessionId: String, status: String, waitingFor: String? = nil,
             name: String? = nil, nameSource: String? = nil, kind: String? = nil,
             isSpare: Bool = false, jobId: String? = nil, parkedJobId: String? = nil,
             cwd: String? = nil, startedAt: Date? = nil,
-            statusUpdatedAt: Date? = nil, fileModifiedAt: Date? = nil
+            statusUpdatedAt: Date? = nil, fileModifiedAt: Date? = nil,
+            entrypoint: String? = nil
         ) {
+            self.entrypoint = entrypoint
             self.pid = pid
             self.sessionId = sessionId
             self.status = status
@@ -107,7 +118,8 @@ public enum ClaudeSessionRegistry {
             cwd: (dict["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             startedAt: started.map { Date(timeIntervalSince1970: $0 / 1000) },
             statusUpdatedAt: stamp.map { Date(timeIntervalSince1970: $0 / 1000) },
-            fileModifiedAt: fileModifiedAt
+            fileModifiedAt: fileModifiedAt,
+            entrypoint: (dict["entrypoint"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         )
     }
 
@@ -140,14 +152,62 @@ public enum ClaudeSessionRegistry {
     /// Registry files outlive their process, so every entry is checked
     /// against a live pid AND that pid's start time. Without the second
     /// check a recycled pid would resurrect a dead session forever.
+    ///
+    /// Headless runs (`claude -p`) are included: this answers "is it
+    /// running", which restore must ask of them too. The list uses
+    /// `liveView`.
     public static func liveSessions(
         from directory: URL = ClaudeSessionRegistry.defaultDirectory,
         probe: Liveness.ProcessProbe = .system,
         slack: TimeInterval = 120
     ) -> [String: Entry] {
+        latestBySession(liveEntries(from: directory, probe: probe, slack: slack))
+    }
+
+    /// The live registry split for the list.
+    public struct LiveView: Sendable, Equatable {
+        /// Interactive sessions, keyed by session id: the ones that get rows.
+        public var interactive: [String: Entry] = [:]
+        /// Session ids only headless runs have live: no row, but running.
+        public var headlessOnly: Set<String> = []
+
+        public init(interactive: [String: Entry] = [:], headlessOnly: Set<String> = []) {
+            self.interactive = interactive
+            self.headlessOnly = headlessOnly
+        }
+
+        /// Every running session id, headless ones too.
+        public var runningIds: Set<String> { Set(interactive.keys).union(headlessOnly) }
+    }
+
+    /// Headless entries are set aside BEFORE the per-session dedupe: a
+    /// `claude -p --resume <id>` beside an open interactive session is the
+    /// later-started process, and deduping first would hand the
+    /// interactive row its pid and lose the pane.
+    public static func liveView(
+        from directory: URL = ClaudeSessionRegistry.defaultDirectory,
+        probe: Liveness.ProcessProbe = .system,
+        slack: TimeInterval = 120
+    ) -> LiveView {
+        view(of: liveEntries(from: directory, probe: probe, slack: slack))
+    }
+
+    static func view(of entries: [Entry]) -> LiveView {
+        let interactive = latestBySession(entries.filter { !$0.isHeadless })
+        let headless = Set(entries.filter(\.isHeadless).map(\.sessionId))
+        return LiveView(interactive: interactive,
+                        headlessOnly: headless.subtracting(interactive.keys))
+    }
+
+    static func liveEntries(
+        from directory: URL, probe: Liveness.ProcessProbe, slack: TimeInterval
+    ) -> [Entry] {
+        load(from: directory).values.filter { isLive($0, probe: probe, slack: slack) }
+    }
+
+    static func latestBySession(_ entries: [Entry]) -> [String: Entry] {
         var live: [String: Entry] = [:]
-        for entry in load(from: directory).values {
-            guard isLive(entry, probe: probe, slack: slack) else { continue }
+        for entry in entries {
             // One session id can only have one live process. If two files
             // claim it, prefer the one that started later — the older is a
             // stale file whose pid has been reused.
