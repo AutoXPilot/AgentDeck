@@ -46,13 +46,28 @@ public struct ListingSchedule: Equatable, Sendable {
         return true
     }
 
-    /// A session that wasn't running before needs its pane's place: request
-    /// a listing. The baseline moves first, so the reload a listing causes
-    /// can't request another for the same sessions.
+    /// A session that wasn't running before — or moved to a new process —
+    /// needs its pane's tty and place: request a listing. The baseline moves
+    /// first, so the reload a listing causes can't request another for the
+    /// same sessions.
     public mutating func liveKeysChanged(_ live: Set<String>) -> Bool {
         let gained = !live.subtracting(knownLive).isEmpty
         knownLive = live
         return gained && request()
+    }
+
+    /// Tokens for `liveKeysChanged`: each running session's key, plus a
+    /// key+pid token when its process is known. A conversation relaunched in
+    /// a new process and tab (e.g. `agy --c` within one sweep) gains a new
+    /// pid token and triggers a listing; losing a pid does not.
+    public static func liveTokens(rows: [SessionSnapshot], running: Set<String>) -> Set<String> {
+        var tokens = running
+        for row in rows where running.contains(row.key) {
+            if let pid = row.agentPid {
+                tokens.insert("\(row.key)#\(pid)")
+            }
+        }
+        return tokens
     }
 
     /// Returns whether to start the follow-up listing now.

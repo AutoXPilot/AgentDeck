@@ -569,14 +569,17 @@ final class SessionsModel: ObservableObject {
                 // the gap between the re-read and the delete, and we would
                 // delete that fresh event — losing a live session's row.
                 // no lock, no delete: a row kept one more cycle is harmless
+                // the rows as scanned: one rule judges a row against what
+                // else its process wrote
+                let scanned = all
                 let deleted = (try? store.withKeyLock(key) { () -> Bool in
                     // the presence probe again, cheaply: a conversation that
                     // came back since the scan must keep its row
                     if let fresh = store.load(key: key),
-                       Liveness.keysToRemove(
-                           [fresh], confirmedLive: confirmedLive.union(self.freshAgyHeldKeys(for: fresh)),
-                           liveByPid: liveByPid, agy: agyPresence
-                       ).isEmpty {
+                       !Liveness.stillRemoves(
+                           fresh, among: scanned,
+                           confirmedLive: confirmedLive.union(self.freshAgyHeldKeys(for: fresh)),
+                           liveByPid: liveByPid, agy: agyPresence) {
                         return false
                     }
                     store.remove(key: key)
@@ -628,11 +631,14 @@ final class SessionsModel: ObservableObject {
         }
 
         sessions = output.rows
-        // a session that started since the last listing needs its pane's
-        // window and tab before it can be recorded with them
-        // and an iTerm restarted with nothing new in it still needs listing,
-        // or its places would stay void until a session starts
-        if !readOnly, listingSchedule.liveKeysChanged(runningKeys(output.rows))
+        // a session that started since the last listing — or moved to a new
+        // process (e.g. agy --c in a new tab) — needs its pane's tty, window
+        // and tab before it can be named or recorded with them; and an iTerm
+        // restarted with nothing new in it still needs listing, or its places
+        // would stay void until a session starts
+        let liveTokens = ListingSchedule.liveTokens(
+            rows: output.rows, running: runningKeys(output.rows))
+        if !readOnly, listingSchedule.liveKeysChanged(liveTokens)
             || (iTermRun != nil && Self.currentITermRun() != iTermRun && listingSchedule.request()) {
             startListing()
         }

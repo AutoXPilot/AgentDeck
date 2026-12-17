@@ -67,6 +67,22 @@ turn finished or failed. Inferring those would show false completions.
 and when it last changed, not that it is running. Rows come only from a
 hook, a live registry entry, or a held lock.
 
+**A row ended in its process goes when that process writes another.**
+(Unreleased)
+After `/clear` or `/resume` the old conversation's snapshot is kept as
+"ready" with the process's pid, and was removed only once Claude's registry
+named the new conversation for that pid. A session under a Claude config
+folder whose registry isn't read never met that rule, so two rows pointed
+at one tab for as long as the process lived (seen 2026-12-17). Now a Claude
+snapshot whose last event is SessionEnd also goes once the same pid has
+written a newer Claude snapshot; it needs no registry. Accepted cost: if
+the conversation was handed to another process, that process's first hook
+was missed and no read registry lists it, its row is absent until an event
+that creates one (a start or a prompt; a Stop only updates). Keeping the
+row instead would leave it pointing at a pane that shows the other
+conversation. Rejected: removing any older snapshot that shares a pid,
+since two ids on one pid without a recorded end isn't proof of replacement.
+
 **Only interactive sessions get rows.** (Unreleased)
 Agents start headless runs as commands (agy runs `claude -p`), and scripts
 do too. Each fires hooks and writes a registry entry like a session, with

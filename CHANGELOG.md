@@ -49,6 +49,21 @@
 
 ### Fixed
 
+- **An agy conversation resumed in a new tab gets its tab named without
+  waiting for its first prompt.** When a conversation moved to a new process and tab within
+  one sweep (`agy --c`), its session key never left the running set, so
+  AgentDeck skipped refreshing iTerm's tty-to-pane map and left the tab
+  unnamed until a hook ran. `ListingSchedule` now tracks each live session's
+  process as well as its key, so a new pid triggers a pane listing and tab
+  rename.
+
+- **A conversation that ended in its process no longer keeps a second row.**
+  After `/clear` or `/resume` the old conversation's row was removed only
+  once Claude's registry named the new one. For a session whose registry
+  AgentDeck doesn't read (a second Claude config folder) that never
+  happened, so two rows pointed at one tab. The old row now also goes once
+  the same process has written a newer conversation's snapshot.
+
 - **Headless runs no longer show as sessions.** An agent that runs
   `claude -p` as a command (agy does, for a review) made a row that
   couldn't be clicked, often titled "Chat", and the run was saved for

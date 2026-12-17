@@ -60,6 +60,34 @@ struct ListingScheduleTests {
         #expect(answers == [true, false, false, true, false])
         #expect(s.pending)
     }
+
+    @Test func aLiveSessionChangingPidAsksForAListing() {
+        let id = uuid(1)
+        let key = SessionKey.make(.antigravity, id)
+        func row(pid: Int32?) -> SessionSnapshot {
+            SessionSnapshot(provider: .antigravity, sessionId: id, projectPath: "/tmp",
+                            state: .ready, event: "PresenceDiscovery",
+                            updatedAt: .distantPast, agentPid: pid)
+        }
+        var s = ListingSchedule()
+        var answers: [Bool] = []
+        // Discovered without a pid yet.
+        answers.append(s.liveKeysChanged(ListingSchedule.liveTokens(rows: [row(pid: nil)], running: [key])))
+        _ = s.finished()
+        // Adopts a holder pid: must list to learn the new tty's pane.
+        answers.append(s.liveKeysChanged(ListingSchedule.liveTokens(rows: [row(pid: 100)], running: [key])))
+        _ = s.finished()
+        // Same pid on the post-listing reload: quiet.
+        answers.append(s.liveKeysChanged(ListingSchedule.liveTokens(rows: [row(pid: 100)], running: [key])))
+        // Relaunched in a new tab/process (e.g. agy --c) without dropping out of running: must list.
+        answers.append(s.liveKeysChanged(ListingSchedule.liveTokens(rows: [row(pid: 200)], running: [key])))
+        _ = s.finished()
+        // Losing a pid while still running does not trigger a pointless listing.
+        answers.append(s.liveKeysChanged(ListingSchedule.liveTokens(rows: [row(pid: nil)], running: [key])))
+        #expect(answers == [true, true, false, true, false])
+        // A row that isn't running adds nothing: its pid is no reason to list.
+        #expect(ListingSchedule.liveTokens(rows: [row(pid: 100)], running: []).isEmpty)
+    }
 }
 
 struct PlaceCodingTests {

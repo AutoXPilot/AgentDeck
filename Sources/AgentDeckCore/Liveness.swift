@@ -100,6 +100,26 @@ public enum Liveness {
     /// holding another conversation's lock.
     public static let agySwitchGrace: TimeInterval = 60
 
+    /// The removal decision for one row, taken again on a fresh read of it
+    /// (under its lock, just before deleting): whether `fresh` still goes,
+    /// judged beside the other rows as scanned. Only this row's answer
+    /// counts; another row being removable says nothing about it.
+    public static func stillRemoves(
+        _ fresh: SessionSnapshot,
+        among scanned: [SessionSnapshot],
+        now: Date = Date(),
+        bootedAt: Date? = Liveness.bootTime(),
+        confirmedLive: Set<String> = [],
+        liveByPid: [Int32: ClaudeSessionRegistry.Entry] = [:],
+        agy: AgyPresence = .unknown,
+        probe: ProcessProbe = .system
+    ) -> Bool {
+        keysToRemove(
+            [fresh] + scanned.filter { $0.key != fresh.key }, now: now, bootedAt: bootedAt,
+            confirmedLive: confirmedLive, liveByPid: liveByPid, agy: agy, probe: probe
+        ).contains(fresh.key)
+    }
+
     public static func keysToRemove(
         _ snapshots: [SessionSnapshot],
         now: Date = Date(),
@@ -112,7 +132,15 @@ public enum Liveness {
         agy: AgyPresence = .unknown,
         probe: ProcessProbe = .system
     ) -> [String] {
-        snapshots.compactMap { s in
+        // The newest Claude snapshot each process wrote: a process holds
+        // one conversation at a time.
+        var newestClaude: [Int32: SessionSnapshot] = [:]
+        for s in snapshots where s.provider == .claude {
+            guard let pid = s.agentPid else { continue }
+            if let seen = newestClaude[pid], seen.updatedAt >= s.updatedAt { continue }
+            newestClaude[pid] = s
+        }
+        return snapshots.compactMap { s in
             if confirmedLive.contains(s.key) { return nil }
             // agy switched this process to another conversation: it holds
             // that one's lock now, so this conversation ended there. Not
@@ -134,6 +162,21 @@ public enum Liveness {
             if s.provider == .claude, let pid = s.agentPid, let live = liveByPid[pid],
                live.sessionId != s.sessionId,
                (live.observedAt ?? .distantPast) > s.updatedAt {
+                return s.key
+            }
+            // Superseded, seen from the snapshots alone: this conversation
+            // ended in its process (/clear or /resume keep the row, see
+            // EventMapping) and the same process has since written another
+            // conversation's snapshot. Needs no registry entry, so it holds
+            // for a session whose registry AgentDeck doesn't read (another
+            // Claude config folder), where the rule above never fires.
+            // If the conversation was handed to another process whose first
+            // hook was missed, its row is gone until that process sends an
+            // event that creates one (a start or a prompt; a Stop only
+            // updates); kept, it would point at a pane showing the other
+            // conversation.
+            if s.provider == .claude, s.event == "SessionEnd", let pid = s.agentPid,
+               let newest = newestClaude[pid], newest.updatedAt > s.updatedAt {
                 return s.key
             }
             if let pid = s.agentPid {

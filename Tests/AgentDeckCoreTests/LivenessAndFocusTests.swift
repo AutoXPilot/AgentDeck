@@ -168,6 +168,68 @@ struct LivenessAndFocusTests {
                                       liveByPid: [100: registryA], probe: starts).isEmpty)
     }
 
+    @Test func anEndedConversationsRowGoesOnceItsProcessWritesAnother() {
+        // seen live: a session under a second Claude config folder, whose
+        // registry isn't read. /clear left A "ready" (SessionEnd) and the
+        // same process went on as B; both rows pointed at one tab.
+        var ended = snap("A", pid: 100, updated: now.addingTimeInterval(-300), state: .ready)
+        ended.event = "SessionEnd"
+        let next = snap("B", pid: 100, updated: now.addingTimeInterval(-5), state: .working)
+        let starts = probe([100: now.addingTimeInterval(-3600)])
+        #expect(Liveness.keysToRemove([ended, next], now: now, bootedAt: nil, probe: starts)
+            == ["claude-A"])
+        // alone, the ended row stays: the process may yet be resumed into
+        #expect(Liveness.keysToRemove([ended], now: now, bootedAt: nil, probe: starts).isEmpty)
+        // another process's snapshot says nothing about this one
+        let elsewhere = snap("B", pid: 200, updated: now.addingTimeInterval(-5), state: .working)
+        let both = probe([100: now.addingTimeInterval(-3600), 200: now.addingTimeInterval(-3600)])
+        #expect(Liveness.keysToRemove([ended, elsewhere], now: now, bootedAt: nil, probe: both).isEmpty)
+        // a row that didn't end is left to the registry rule: two ids on
+        // one pid without a SessionEnd isn't proof either was replaced
+        let unended = snap("A", pid: 100, updated: now.addingTimeInterval(-300), state: .done)
+        #expect(Liveness.keysToRemove([unended, next], now: now, bootedAt: nil, probe: starts).isEmpty)
+        // an older snapshot on the pid doesn't supersede a later end
+        let earlier = snap("B", pid: 100, updated: now.addingTimeInterval(-900), state: .done)
+        #expect(Liveness.keysToRemove([ended, earlier], now: now, bootedAt: nil, probe: starts).isEmpty)
+        // the registry's word that the session is live still wins
+        #expect(Liveness.keysToRemove([ended, next], now: now, bootedAt: nil,
+                                      confirmedLive: ["claude-A"], probe: starts).isEmpty)
+        // only Claude: a Codex id sharing the pid isn't this process moving on
+        var codex = next
+        codex.provider = .codex
+        #expect(Liveness.keysToRemove([ended, codex], now: now, bootedAt: nil, probe: starts).isEmpty)
+        var codexEnded = ended
+        codexEnded.provider = .codex
+        #expect(Liveness.keysToRemove([codexEnded, next], now: now, bootedAt: nil, probe: starts).isEmpty)
+    }
+
+    @Test func theRecheckBeforeDeletingJudgesOnlyTheFreshRow() {
+        var ended = snap("A", pid: 100, updated: now.addingTimeInterval(-300), state: .ready)
+        ended.event = "SessionEnd"
+        let next = snap("B", pid: 100, updated: now.addingTimeInterval(-5), state: .working)
+        // a row that is removable on its own: its process is gone
+        let dead = snap("C", pid: 300, updated: now.addingTimeInterval(-600), state: .done)
+        let starts = probe([100: now.addingTimeInterval(-3600)])
+        let scanned = [ended, next, dead]
+        // unchanged since the scan: it still goes, which needs the other rows
+        #expect(Liveness.stillRemoves(ended, among: scanned, now: now, bootedAt: nil, probe: starts))
+        #expect(!Liveness.stillRemoves(ended, among: [ended], now: now, bootedAt: nil, probe: starts))
+        // a hook revived it between the scan and the lock: kept, though
+        // another row in the scan is still removable, and though the scan
+        // still holds its ended copy
+        var revived = ended
+        revived.event = "UserPromptSubmit"
+        revived.state = .working
+        revived.updatedAt = now
+        #expect(!Liveness.stillRemoves(revived, among: scanned, now: now, bootedAt: nil, probe: starts))
+        // moved to another process since the scan: the old pid's rows no
+        // longer speak for it
+        var moved = ended
+        moved.agentPid = 200
+        let both = probe([100: now.addingTimeInterval(-3600), 200: now.addingTimeInterval(-3600)])
+        #expect(!Liveness.stillRemoves(moved, among: scanned, now: now, bootedAt: nil, probe: both))
+    }
+
     @Test func aChatGPTThreadIsNotKeptAliveByTheSharedCodexServer() {
         // seen live: three Codex Desktop threads all reported pid 37654,
         // ChatGPT's Codex server, and one stayed "working" for three days

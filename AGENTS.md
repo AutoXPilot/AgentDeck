@@ -173,7 +173,8 @@ Restore
 - `ITermPlaces.swift` — `ITermRun` (pid + launch time) makes a window key
   that can't match a window of another iTerm run or boot;
   `ListingSchedule` keeps pane listings to one at a time plus one
-  follow-up, and asks for one when a session starts.
+  follow-up, and asks for one when a session starts or its process
+  changes.
 - `RestoreReport.swift` — what the footer says after a restore.
 
 Usage lines
