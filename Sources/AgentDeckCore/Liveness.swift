@@ -171,7 +171,8 @@ public enum Liveness {
             // for a session whose registry AgentDeck doesn't read (another
             // Claude config folder), where the rule above never fires.
             // If the conversation was handed to another process whose first
-            // hook was missed, its row is gone until that process sends an
+            // hook was missed and no read registry lists it (a listed one is
+            // confirmed live above), its row is gone until that process sends an
             // event that creates one (a start or a prompt; a Stop only
             // updates); kept, it would point at a pane showing the other
             // conversation.
